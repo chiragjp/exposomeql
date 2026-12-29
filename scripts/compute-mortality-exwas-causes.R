@@ -198,7 +198,8 @@ for (expo in exposure_list) {
       if (nrow(expo_row) > 0) {
         qc <- mortality_qc_reason(vary,
           log_hr = as.numeric(expo_raw$estimate[1]), hr_lower = as.numeric(expo_row$conf.low[1]),
-          hr_upper = as.numeric(expo_row$conf.high[1]), p_value = as.numeric(expo_row$p.value[1]))
+          hr_upper = as.numeric(expo_row$conf.high[1]), p_value = as.numeric(expo_row$p.value[1]),
+          n_events = n_events, outcome = tolower(causes[[cause_name]]$label))
         dbExecute(out_con, INSERT_SQL_QC,
           params = list(expo, cause_name, causes[[cause_name]]$label,
             round(as.numeric(expo_raw$estimate[1]), 6),

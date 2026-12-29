@@ -105,12 +105,19 @@ for (i in seq_along(exposures)) {
   if (!is.null(vary)) measured[[length(measured) + 1]] <- data.frame(exposure = expo, n_distinct = vary$n_distinct, n_nonmodal = vary$n_nonmodal, n_nonmodal_events = vary$n_nonmodal_events, stringsAsFactors = FALSE)
   reason <- if (is.null(vary)) NA_character_ else mortality_qc_reason(vary)
   for (t in tables) {
-    rows <- dbGetQuery(out_con, sprintf("SELECT rowid, log_hr, hr_lower, hr_upper, p_value FROM %s WHERE exposure = ?", t), params = list(expo))
+    has_cause <- "cause_label" %in% dbListFields(out_con, t)
+    rows <- dbGetQuery(out_con, sprintf("SELECT rowid, log_hr, hr_lower, hr_upper, p_value, n_events%s FROM %s WHERE exposure = ?",
+                                        if (has_cause) ", cause_label" else "", t), params = list(expo))
     if (!nrow(rows)) next
     for (r in seq_len(nrow(rows))) {
+      # n_events is the count for THIS row's outcome, which for a cause-specific
+      # row is far smaller than the all-cause count in n_nonmodal_events.
       why <- if (!is.na(reason)) reason else if (is.null(vary)) NA_character_ else
         mortality_qc_reason(vary, log_hr = rows$log_hr[r], hr_lower = rows$hr_lower[r],
-                            hr_upper = rows$hr_upper[r], p_value = rows$p_value[r])
+                            hr_upper = rows$hr_upper[r], p_value = rows$p_value[r],
+                            n_events = rows$n_events[r],
+                            outcome = if (has_cause) tolower(rows$cause_label[r]) else NA_character_)
+      if (is.na(why) && is.na(rows$p_value[r])) why <- "not estimated: the model returned no hazard ratio for this exposure"
       if (!DRY) {
         dbExecute(out_con, sprintf("UPDATE %s SET n_distinct = ?, n_nonmodal = ?, n_nonmodal_events = ?, qc = ? WHERE rowid = ?", t),
                   params = list(if (is.null(vary)) NA_integer_ else vary$n_distinct,
