@@ -76,13 +76,21 @@ dbExecute(out_con, "CREATE TABLE mortality_exwas_causes (
   n_cycles INTEGER,
   cycles TEXT,
   median_followup_years REAL,
-  error TEXT
+  error TEXT,
+  n_distinct INTEGER,
+  n_nonmodal INTEGER,
+  n_nonmodal_events INTEGER,
+  qc TEXT
 )")
 
 yr2s <- c("1999"="A","2001"="B","2003"="C","2005"="D","2007"="E",
           "2009"="F","2011"="G","2013"="H","2015"="I","2017"="J")
 yr_from_letter <- c("A"=1999,"B"=2001,"C"=2003,"D"=2005,"E"=2007,
                     "F"=2009,"G"=2011,"H"=2013,"I"=2015,"J"=2017)
+
+COLS14 <- "exposure, cause, cause_label, log_hr, hr, hr_lower, hr_upper, p_value, n, n_events, n_cycles, cycles, median_followup_years, error"
+INSERT_SQL <- sprintf("INSERT INTO mortality_exwas_causes (%s) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", COLS14)
+INSERT_SQL_QC <- sprintf("INSERT INTO mortality_exwas_causes (%s, n_distinct, n_nonmodal, n_nonmodal_events, qc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", COLS14)
 
 n_done <- 0
 n_err <- 0
@@ -154,8 +162,19 @@ for (expo in exposure_list) {
     event_col <- paste0("event_", cause_name)
     n_events <- sum(pooled_clean[[event_col]] == 1, na.rm = TRUE)
 
+    vary <- exposure_variability(pooled_clean[[expo]], pooled_clean[[event_col]])
+    pre_fit_qc <- mortality_qc_reason(vary)
+    if (!is.na(pre_fit_qc)) {
+      dbExecute(out_con, INSERT_SQL_QC,
+        params = list(expo, cause_name, causes[[cause_name]]$label, NA, NA, NA, NA, NA,
+                      nrow(pooled_clean), n_events, n_cyc,
+                      paste(unique(pooled_clean$series), collapse=","), median_fu, NA_character_,
+                      vary$n_distinct, vary$n_nonmodal, vary$n_nonmodal_events, pre_fit_qc))
+      next
+    }
+
     if (n_events < 5) {
-      dbExecute(out_con, "INSERT INTO mortality_exwas_causes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      dbExecute(out_con, INSERT_SQL,
         params = list(expo, cause_name, causes[[cause_name]]$label, NA, NA, NA, NA, NA,
                       nrow(pooled_clean), n_events, n_cyc,
                       paste(unique(pooled_clean$series), collapse=","), median_fu, "too few events"))
@@ -177,7 +196,10 @@ for (expo in exposure_list) {
       expo_raw <- tidied_raw[tidied_raw$term == "expo", ]
 
       if (nrow(expo_row) > 0) {
-        dbExecute(out_con, "INSERT INTO mortality_exwas_causes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        qc <- mortality_qc_reason(vary,
+          log_hr = as.numeric(expo_raw$estimate[1]), hr_lower = as.numeric(expo_row$conf.low[1]),
+          hr_upper = as.numeric(expo_row$conf.high[1]), p_value = as.numeric(expo_row$p.value[1]))
+        dbExecute(out_con, INSERT_SQL_QC,
           params = list(expo, cause_name, causes[[cause_name]]$label,
             round(as.numeric(expo_raw$estimate[1]), 6),
             round(as.numeric(expo_row$estimate[1]), 6),
@@ -185,13 +207,14 @@ for (expo in exposure_list) {
             round(as.numeric(expo_row$conf.high[1]), 6),
             as.numeric(expo_row$p.value[1]),
             nrow(pooled_clean), n_events, n_cyc,
-            paste(unique(pooled_clean$series), collapse=","), median_fu, NA_character_))
+            paste(unique(pooled_clean$series), collapse=","), median_fu, NA_character_,
+            vary$n_distinct, vary$n_nonmodal, vary$n_nonmodal_events, qc))
       }
 
       n_done <- n_done + 1
     }, error = function(e) {
       n_err <<- n_err + 1
-      tryCatch(dbExecute(out_con, "INSERT INTO mortality_exwas_causes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      tryCatch(dbExecute(out_con, INSERT_SQL,
         params = list(expo, cause_name, causes[[cause_name]]$label,
           NA, NA, NA, NA, NA, nrow(pooled_clean), n_events, n_cyc,
           paste(unique(pooled_clean$series), collapse=","), median_fu, conditionMessage(e))),

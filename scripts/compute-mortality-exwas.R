@@ -24,6 +24,8 @@ suppressPackageStartupMessages({
   library(broom)
 })
 
+source(file.path(dirname(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])), "mortality-exwas-qc.R"))
+
 args <- commandArgs(trailingOnly = TRUE)
 RESUME <- "--resume" %in% args
 
@@ -78,7 +80,11 @@ if (!RESUME) {
     cycles TEXT,
     median_followup_years REAL,
     model TEXT,
-    error TEXT
+    error TEXT,
+    n_distinct INTEGER,
+    n_nonmodal INTEGER,
+    n_nonmodal_events INTEGER,
+    qc TEXT
   )")
   already_done <- character(0)
 } else {
@@ -90,6 +96,10 @@ yr2s <- c("1999"="A","2001"="B","2003"="C","2005"="D","2007"="E",
           "2009"="F","2011"="G","2013"="H","2015"="I","2017"="J")
 yr_from_letter <- c("A"=1999,"B"=2001,"C"=2003,"D"=2005,"E"=2007,
                     "F"=2009,"G"=2011,"H"=2013,"I"=2015,"J"=2017)
+
+COLS13 <- "exposure, log_hr, hr, hr_lower, hr_upper, p_value, n, n_events, n_cycles, cycles, median_followup_years, model, error"
+INSERT_SQL <- sprintf("INSERT INTO mortality_exwas (%s) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", COLS13)
+INSERT_SQL_QC <- sprintf("INSERT INTO mortality_exwas (%s, n_distinct, n_nonmodal, n_nonmodal_events, qc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", COLS13)
 
 model_desc <- "age + sex + race/ethnicity + income + education + survey_cycle"
 
@@ -106,7 +116,7 @@ for (expo in exposure_vars) {
     cycles <- sort(unique(yr2s[as.character(tab_info$Begin.Year)]))
     cycles <- cycles[!is.na(cycles)]
     if (length(cycles) == 0) {
-      dbExecute(out_con, "INSERT INTO mortality_exwas VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      dbExecute(out_con, INSERT_SQL,
         params = list(expo, NA, NA, NA, NA, NA, NA, NA, 0, "", NA, model_desc, "no cycles"))
       next
     }
@@ -128,7 +138,7 @@ for (expo in exposure_vars) {
     }
 
     if (is.null(pooled) || nrow(pooled) == 0) {
-      dbExecute(out_con, "INSERT INTO mortality_exwas VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      dbExecute(out_con, INSERT_SQL,
         params = list(expo, NA, NA, NA, NA, NA, NA, NA, length(cycles), paste(cycles, collapse=","), NA, model_desc, "no data"))
       next
     }
@@ -143,14 +153,14 @@ for (expo in exposure_vars) {
     # Prepare exposure (log10 + z-score for continuous)
     expo_vals <- pooled[[expo]]
     if (!is.numeric(expo_vals)) {
-      dbExecute(out_con, "INSERT INTO mortality_exwas VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      dbExecute(out_con, INSERT_SQL,
         params = list(expo, NA, NA, NA, NA, NA, nrow(pooled), sum(pooled$event), n_cyc,
                       paste(unique(pooled$series), collapse=","), NA, model_desc, "non-numeric"))
       next
     }
     pooled <- pooled[!is.na(expo_vals) & expo_vals > 0, ]
     if (nrow(pooled) < 50) {
-      dbExecute(out_con, "INSERT INTO mortality_exwas VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      dbExecute(out_con, INSERT_SQL,
         params = list(expo, NA, NA, NA, NA, NA, nrow(pooled), sum(pooled$event), n_cyc,
                       paste(unique(pooled$series), collapse=","), NA, model_desc, "too few obs"))
       next
@@ -179,9 +189,22 @@ for (expo in exposure_vars) {
     n_events <- sum(pooled$event == 1)
 
     if (nrow(pooled) < 50 || n_events < 5) {
-      dbExecute(out_con, "INSERT INTO mortality_exwas VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      dbExecute(out_con, INSERT_SQL,
         params = list(expo, NA, NA, NA, NA, NA, nrow(pooled), n_events, n_cyc,
                       paste(unique(pooled$series), collapse=","), NA, model_desc, "too few events"))
+      next
+    }
+
+    # Does the exposure vary enough to be asked this question at all? A variable
+    # that is at its detection-limit fill value for all but a handful of people
+    # yields a huge spurious hazard ratio, so it is flagged and not fitted.
+    vary <- exposure_variability(pooled[[expo]], pooled$event)
+    pre_fit_qc <- mortality_qc_reason(vary)
+    if (!is.na(pre_fit_qc)) {
+      dbExecute(out_con, INSERT_SQL_QC,
+        params = list(expo, NA, NA, NA, NA, NA, nrow(pooled), n_events, n_cyc,
+                      paste(unique(pooled$series), collapse=","), NA, model_desc, NA_character_,
+                      vary$n_distinct, vary$n_nonmodal, vary$n_nonmodal_events, pre_fit_qc))
       next
     }
 
@@ -199,7 +222,7 @@ for (expo in exposure_vars) {
     expo_raw <- tidied_raw[tidied_raw$term == "expo", ]
 
     if (nrow(expo_row) == 0) {
-      dbExecute(out_con, "INSERT INTO mortality_exwas VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      dbExecute(out_con, INSERT_SQL,
         params = list(expo, NA, NA, NA, NA, NA, nrow(pooled), n_events, n_cyc,
                       paste(unique(pooled$series), collapse=","), NA, model_desc, "no expo coef"))
       next
@@ -207,7 +230,11 @@ for (expo in exposure_vars) {
 
     median_fu <- median(pooled$permth_int, na.rm = TRUE) / 12
 
-    dbExecute(out_con, "INSERT INTO mortality_exwas VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    qc <- mortality_qc_reason(vary,
+      log_hr = as.numeric(expo_raw$estimate[1]), hr_lower = as.numeric(expo_row$conf.low[1]),
+      hr_upper = as.numeric(expo_row$conf.high[1]), p_value = as.numeric(expo_row$p.value[1]))
+
+    dbExecute(out_con, INSERT_SQL_QC,
       params = list(
         expo,
         round(as.numeric(expo_raw$estimate[1]), 6),
@@ -221,7 +248,11 @@ for (expo in exposure_vars) {
         paste(unique(pooled$series), collapse=","),
         round(median_fu, 1),
         model_desc,
-        NA_character_
+        NA_character_,
+        vary$n_distinct,
+        vary$n_nonmodal,
+        vary$n_nonmodal_events,
+        qc
       ))
 
     n_done <- n_done + 1
@@ -236,7 +267,7 @@ for (expo in exposure_vars) {
   }, error = function(e) {
     n_err <<- n_err + 1
     tryCatch(
-      dbExecute(out_con, "INSERT INTO mortality_exwas VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      dbExecute(out_con, INSERT_SQL,
         params = list(expo, NA, NA, NA, NA, NA, NA, NA, NA, "", NA, model_desc, conditionMessage(e))),
       error = function(e2) NULL
     )
@@ -253,13 +284,14 @@ cat(sprintf("\n[mortality-exwas] Complete: %d exposures, %d errors, %.1f minutes
 # Summary
 sum_con <- dbConnect(SQLite(), db_path)
 n_total <- dbGetQuery(sum_con, "SELECT COUNT(*) as n FROM mortality_exwas")$n
-n_sig <- dbGetQuery(sum_con, "SELECT COUNT(*) as n FROM mortality_exwas WHERE p_value < 0.05")$n
+n_sig <- dbGetQuery(sum_con, "SELECT COUNT(*) as n FROM mortality_exwas WHERE p_value < 0.05 AND qc IS NULL")$n
+n_flagged <- dbGetQuery(sum_con, "SELECT COUNT(*) as n FROM mortality_exwas WHERE qc IS NOT NULL")$n
 n_bonf <- dbGetQuery(sum_con, "SELECT COUNT(*) as n FROM mortality_exwas WHERE p_value < 0.05 / COUNT(*) OVER()")$n
-cat(sprintf("[mortality-exwas] %d total, %d nominal (p<0.05), %d Bonferroni\n", n_total, n_sig, n_bonf))
+cat(sprintf("[mortality-exwas] %d total, %d nominal (p<0.05, quality-checked), %d Bonferroni, %d flagged as unanswerable\n", n_total, n_sig, n_bonf, n_flagged))
 
 # Top 10 by p-value
 top <- dbGetQuery(sum_con, "SELECT exposure, hr, hr_lower, hr_upper, p_value, n, n_events
-  FROM mortality_exwas WHERE p_value IS NOT NULL ORDER BY p_value LIMIT 10")
+  FROM mortality_exwas WHERE p_value IS NOT NULL AND qc IS NULL ORDER BY p_value LIMIT 10")
 cat("\nTop 10 exposures by p-value:\n")
 print(top)
 dbDisconnect(sum_con)
