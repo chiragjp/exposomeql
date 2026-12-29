@@ -13,9 +13,13 @@
 # reason into a new `qc` column on both tables. Nothing is deleted and no model
 # is refitted: a flagged row keeps its numbers and stops being reported.
 #
+# Reading every exposure's values takes a couple of hours, so the variability
+# counts are cached; later runs re-apply the rules in seconds.
+#
 # Usage:
 #   Rscript scripts/flag-mortality-exwas-qc.R            # write the flags
 #   Rscript scripts/flag-mortality-exwas-qc.R --dry-run  # report, change nothing
+#   Rscript scripts/flag-mortality-exwas-qc.R --refresh  # re-read the data, ignoring the cache
 
 suppressPackageStartupMessages({
   library(DBI)
@@ -26,6 +30,8 @@ source(file.path(dirname(sub("^--file=", "", grep("^--file=", commandArgs(FALSE)
 
 args <- commandArgs(trailingOnly = TRUE)
 DRY <- "--dry-run" %in% args
+REFRESH <- "--refresh" %in% args
+cache_path <- Sys.getenv("MORTALITY_QC_CACHE", unset = "data/mortality_exwas_variability.csv")
 
 nhanespewas_path <- Sys.getenv("NHANESPEWAS_PATH", unset = file.path(dirname(getwd()), "nhanespewas"))
 if (file.exists(file.path(nhanespewas_path, "DESCRIPTION")) && requireNamespace("devtools", quietly = TRUE)) {
@@ -58,11 +64,22 @@ exposures <- unique(unlist(lapply(tables, function(t) dbGetQuery(out_con, sprint
 cat("[mortality-qc] Exposures to check:", length(exposures), "\n")
 
 yr2s <- c("1999"="A","2001"="B","2003"="C","2005"="D","2007"="E","2009"="F","2011"="G","2013"="H","2015"="I","2017"="J")
+cache <- if (!REFRESH && file.exists(cache_path)) {
+  cat("[mortality-qc] Variability cache:", cache_path, "\n")
+  utils::read.csv(cache_path, stringsAsFactors = FALSE)
+} else data.frame(exposure = character(), n_distinct = integer(), n_nonmodal = integer(), n_nonmodal_events = integer(), stringsAsFactors = FALSE)
+cached <- function(expo) {
+  r <- cache[cache$exposure == expo, , drop = FALSE]
+  if (!nrow(r)) return(NULL)
+  list(n_distinct = r$n_distinct[1], n_nonmodal = r$n_nonmodal[1], n_nonmodal_events = r$n_nonmodal_events[1])
+}
 flagged <- list()
+measured <- list()
 t0 <- Sys.time()
 for (i in seq_along(exposures)) {
   expo <- exposures[i]
-  vary <- tryCatch({
+  vary <- cached(expo)
+  if (is.null(vary)) vary <- tryCatch({
     tab_info <- get_table_names_for_varname(con, expo)
     cycles <- sort(unique(yr2s[as.character(tab_info$Begin.Year)])); cycles <- cycles[!is.na(cycles)]
     vals <- c(); evs <- c()
@@ -77,6 +94,7 @@ for (i in seq_along(exposures)) {
     if (!length(vals)) NULL else exposure_variability(vals, evs)
   }, error = function(e) NULL)
 
+  if (!is.null(vary)) measured[[length(measured) + 1]] <- data.frame(exposure = expo, n_distinct = vary$n_distinct, n_nonmodal = vary$n_nonmodal, n_nonmodal_events = vary$n_nonmodal_events, stringsAsFactors = FALSE)
   reason <- if (is.null(vary)) NA_character_ else mortality_qc_reason(vary)
   for (t in tables) {
     rows <- dbGetQuery(out_con, sprintf("SELECT rowid, log_hr, hr_lower, hr_upper, p_value FROM %s WHERE exposure = ?", t), params = list(expo))
@@ -96,6 +114,12 @@ for (i in seq_along(exposures)) {
     }
   }
   if (i %% 50 == 0) cat(sprintf("[mortality-qc] %d/%d checked, %.1f min\n", i, length(exposures), as.numeric(difftime(Sys.time(), t0, units = "mins"))))
+}
+
+if (length(measured)) {
+  dir.create(dirname(cache_path), showWarnings = FALSE, recursive = TRUE)
+  utils::write.csv(do.call(rbind, measured), cache_path, row.names = FALSE)
+  cat("[mortality-qc] Variability counts cached in", cache_path, "\n")
 }
 
 flag_tab <- if (length(flagged)) do.call(rbind, flagged) else data.frame()

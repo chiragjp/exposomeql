@@ -35,10 +35,29 @@ exposure_variability <- function(values, events = NULL) {
 }
 
 QC_MIN_NONMODAL <- 50L        # people whose exposure differs from the modal value
-QC_MIN_DISTINCT <- 10L        # distinct measured values
+QC_MIN_DISTINCT <- 10L        # distinct measured values, but only where measurement is thin (see below)
 QC_MIN_NONMODAL_EVENTS <- 10L # deaths among those people
 QC_MAX_ABS_LOG_HR <- 5        # |log HR| beyond this is not a dose-response, it is a degenerate fit
-QC_MIN_P <- 1e-30             # a p-value this small in a survey Cox model of ~700 exposures is a fit failure
+QC_THIN_NONMODAL <- 500L      # below this, an extreme p-value or a handful of levels is a measurement artefact
+QC_MIN_P <- 1e-30             # only applied where measurement is thin: see below
+
+# Two of these rules only make sense on thinly measured exposures.
+#
+# A tiny p-value is not itself a fault. Cadmium against all-cause mortality is
+# p = 1.7e-51 with 38,991 people away from the modal value, 6,908 deaths among
+# them and HR 1.36: that is what a real effect looks like at this sample size,
+# and cotinine (HR 1.33, p 8.8e-69) likewise. Flagging on p alone removes the
+# best-evidenced findings in the table and keeps the weaker ones, which is
+# exactly backwards. The same p with 25 people varying is a fit failure. So the
+# p-rule applies only where the measurement is thin.
+#
+# Few distinct values means "almost everyone is at the detection limit" only
+# when few people are away from the modal value. A three-level physical-activity
+# variable with 10,894 people off the mode and 2,982 deaths among them is not
+# near-constant, it is categorical. Both rules therefore ask the same question
+# first: are there fewer than QC_THIN_NONMODAL people whose exposure differs
+# from the modal value? Where there are not, the counts are reported with the
+# row (n_distinct, n_nonmodal) and the reader can judge.
 
 # NA when the row can be reported; otherwise why it cannot be.
 mortality_qc_reason <- function(var, log_hr = NA_real_, hr_lower = NA_real_, hr_upper = NA_real_, p_value = NA_real_) {
@@ -48,8 +67,9 @@ mortality_qc_reason <- function(var, log_hr = NA_real_, hr_lower = NA_real_, hr_
   if (!is.na(n_nonmodal) && n_nonmodal < QC_MIN_NONMODAL) {
     return(sprintf("near-constant exposure: only %d people differ from the modal value (%d distinct values)", n_nonmodal, n_distinct))
   }
-  if (!is.na(n_distinct) && n_distinct < QC_MIN_DISTINCT) {
-    return(sprintf("near-constant exposure: only %d distinct measured values", n_distinct))
+  thin <- !is.na(n_nonmodal) && n_nonmodal < QC_THIN_NONMODAL
+  if (!is.na(n_distinct) && n_distinct < QC_MIN_DISTINCT && thin) {
+    return(sprintf("near-constant exposure: only %d distinct measured values among %d people away from the modal value", n_distinct, n_nonmodal))
   }
   if (!is.na(n_nonmodal_events) && n_nonmodal_events < QC_MIN_NONMODAL_EVENTS) {
     return(sprintf("only %d deaths among people whose exposure varies", n_nonmodal_events))
@@ -63,8 +83,8 @@ mortality_qc_reason <- function(var, log_hr = NA_real_, hr_lower = NA_real_, hr_
   if (!is.na(hr_lower) && hr_lower == 0 && !is.na(hr_upper) && hr_upper == 0) {
     return("implausible fit: hazard ratio and both confidence limits are zero")
   }
-  if (!is.na(p_value) && p_value > 0 && p_value < QC_MIN_P) {
-    return(sprintf("implausible fit: p = %.1e, far beyond what this design can support", p_value))
+  if (!is.na(p_value) && p_value > 0 && p_value < QC_MIN_P && thin) {
+    return(sprintf("implausible fit: p = %.1e on a thinly measured exposure (%d people away from the modal value, %d distinct values)", p_value, n_nonmodal, n_distinct))
   }
   NA_character_
 }
