@@ -20,11 +20,17 @@ check("total activity -> death", FALSE, 10249, 41533, 5834, -0.179, 0.80, 0.89, 
 check("hydroxycotinine -> death", FALSE, 345, 47506, 7579, -0.198, 0.78, 0.87, 2.5e-31)
 check("lead -> death", FALSE, 969, 41651, 7202, 0.124, 1.09, 1.18, 2.2e-09)
 # categorical exposures have few values by design, not because of a detection limit
+# PAQ_work_met: three levels, but 10,894 people vary and 2,982 of them died
 check("3-level work activity", FALSE, 3, 10894, 2982, -0.100, 0.85, 0.95, 1e-40)
-check("4-level, 1581 varying", FALSE, 4, 1581, 300, 0.400, 1.10, 1.90, 2e-35)
+check("5-level, 8000 varying", FALSE, 5, 8200, 1400, 0.150, 1.08, 1.22, 1e-12)
 
 cat("\nRows the data cannot answer, which must be flagged:\n")
-check("near-constant (URXPRO)", TRUE, 4, 25, 2, 3.0, 0.5, 90, 1e-40)
+# URXPRO as measured: 3 values, 1,477 people varying, 347 deaths, p 7.1e-46 -
+# a herbicide marker with three values is not a dose-response whatever its p
+check("prosulfuron (URXPRO)", TRUE, 3, 1477, 347, -0.223, 0.76, 0.84, 7.1e-46)
+check("sulfosulfuron (URXSSF)", TRUE, 4, 1581, 371, -0.248, 0.74, 0.82, 1.5e-54)
+check("LBXVNB, 5 values", TRUE, 5, 3664, 170, -0.300, 0.70, 0.85, 2.1e-99)
+check("near-constant, 25 varying", TRUE, 4, 25, 2, 3.0, 0.5, 90, 1e-40)
 check("few deaths among varying", TRUE, 900, 5000, 8, 0.2, 0.9, 1.6, 0.2)
 check("degenerate fit (URX2DC)", TRUE, 800, 40000, 5000, 17.8, 0.0001, 1e9, 1e-120)
 check("tiny p, thin measurement", TRUE, 60, 120, 15, 0.9, 1.4, 3.1, 1e-45)

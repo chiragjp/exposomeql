@@ -38,7 +38,9 @@ QC_MIN_NONMODAL <- 50L        # people whose exposure differs from the modal val
 QC_MIN_DISTINCT <- 10L        # distinct measured values, but only where measurement is thin (see below)
 QC_MIN_NONMODAL_EVENTS <- 10L # deaths among those people
 QC_MAX_ABS_LOG_HR <- 5        # |log HR| beyond this is not a dose-response, it is a degenerate fit
-QC_THIN_NONMODAL <- 500L      # below this, an extreme p-value or a handful of levels is a measurement artefact
+QC_THIN_NONMODAL <- 500L      # below this, an extreme p-value is a measurement artefact
+QC_CATEGORICAL_NONMODAL <- 5000L  # above this (or the events below), few values means a real categorical variable
+QC_CATEGORICAL_EVENTS <- 1000L
 QC_MIN_P <- 1e-30             # only applied where measurement is thin: see below
 
 # Two of these rules only make sense on thinly measured exposures.
@@ -51,13 +53,13 @@ QC_MIN_P <- 1e-30             # only applied where measurement is thin: see belo
 # exactly backwards. The same p with 25 people varying is a fit failure. So the
 # p-rule applies only where the measurement is thin.
 #
-# Few distinct values means "almost everyone is at the detection limit" only
-# when few people are away from the modal value. A three-level physical-activity
-# variable with 10,894 people off the mode and 2,982 deaths among them is not
-# near-constant, it is categorical. Both rules therefore ask the same question
-# first: are there fewer than QC_THIN_NONMODAL people whose exposure differs
-# from the modal value? Where there are not, the counts are reported with the
-# row (n_distinct, n_nonmodal) and the reader can judge.
+# Few distinct values is a detection-limit artefact unless the variable really
+# is categorical, and the two are told apart by how many people vary. The
+# three-level physical-activity variable has 10,894 people off the modal value
+# and 2,982 deaths among them; the sulfonylurea herbicide markers that produce
+# p = 1e-46 off three values have 1,400-1,700 people varying and about 350
+# deaths - seven times fewer. So the distinct-values rule applies unless a
+# variable is varied by a genuinely population-scale number of people.
 
 # NA when the row can be reported; otherwise why it cannot be.
 mortality_qc_reason <- function(var, log_hr = NA_real_, hr_lower = NA_real_, hr_upper = NA_real_, p_value = NA_real_) {
@@ -68,8 +70,10 @@ mortality_qc_reason <- function(var, log_hr = NA_real_, hr_lower = NA_real_, hr_
     return(sprintf("near-constant exposure: only %d people differ from the modal value (%d distinct values)", n_nonmodal, n_distinct))
   }
   thin <- !is.na(n_nonmodal) && n_nonmodal < QC_THIN_NONMODAL
-  if (!is.na(n_distinct) && n_distinct < QC_MIN_DISTINCT && thin) {
-    return(sprintf("near-constant exposure: only %d distinct measured values among %d people away from the modal value", n_distinct, n_nonmodal))
+  categorical <- (!is.na(n_nonmodal) && n_nonmodal >= QC_CATEGORICAL_NONMODAL) ||
+    (!is.na(n_nonmodal_events) && n_nonmodal_events >= QC_CATEGORICAL_EVENTS)
+  if (!is.na(n_distinct) && n_distinct < QC_MIN_DISTINCT && !categorical) {
+    return(sprintf("near-constant exposure: only %d distinct measured values, varied by %d of the people measured (%d deaths among them)", n_distinct, n_nonmodal, n_nonmodal_events))
   }
   if (!is.na(n_nonmodal_events) && n_nonmodal_events < QC_MIN_NONMODAL_EVENTS) {
     return(sprintf("only %d deaths among people whose exposure varies", n_nonmodal_events))
