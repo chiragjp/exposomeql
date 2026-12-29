@@ -73,6 +73,14 @@ cached <- function(expo) {
   if (!nrow(r)) return(NULL)
   list(n_distinct = r$n_distinct[1], n_nonmodal = r$n_nonmodal[1], n_nonmodal_events = r$n_nonmodal_events[1])
 }
+write_cache <- function(measured) {
+  if (!length(measured)) return(invisible(NULL))
+  rows <- do.call(rbind, measured)
+  keep <- cache[!cache$exposure %in% rows$exposure, names(rows), drop = FALSE]
+  dir.create(dirname(cache_path), showWarnings = FALSE, recursive = TRUE)
+  utils::write.csv(rbind(keep, rows), cache_path, row.names = FALSE)
+}
+
 flagged <- list()
 measured <- list()
 t0 <- Sys.time()
@@ -113,14 +121,14 @@ for (i in seq_along(exposures)) {
       if (!is.na(why)) flagged[[length(flagged) + 1]] <- data.frame(table = t, exposure = expo, p_value = rows$p_value[r], hr_lower = rows$hr_lower[r], reason = why, stringsAsFactors = FALSE)
     }
   }
-  if (i %% 50 == 0) cat(sprintf("[mortality-qc] %d/%d checked, %.1f min\n", i, length(exposures), as.numeric(difftime(Sys.time(), t0, units = "mins"))))
+  if (i %% 50 == 0) {
+    cat(sprintf("[mortality-qc] %d/%d checked, %.1f min\n", i, length(exposures), as.numeric(difftime(Sys.time(), t0, units = "mins"))))
+    write_cache(measured)  # a long pass can be interrupted; keep what has been read
+  }
 }
 
-if (length(measured)) {
-  dir.create(dirname(cache_path), showWarnings = FALSE, recursive = TRUE)
-  utils::write.csv(do.call(rbind, measured), cache_path, row.names = FALSE)
-  cat("[mortality-qc] Variability counts cached in", cache_path, "\n")
-}
+write_cache(measured)
+if (length(measured)) cat("[mortality-qc] Variability counts cached in", cache_path, "\n")
 
 flag_tab <- if (length(flagged)) do.call(rbind, flagged) else data.frame()
 cat(sprintf("\n[mortality-qc] %s %d rows of %s\n", if (DRY) "Would flag" else "Flagged", nrow(flag_tab), paste(tables, collapse = " and ")))
