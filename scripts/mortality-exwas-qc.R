@@ -36,8 +36,11 @@ exposure_variability <- function(values, events = NULL) {
 
 QC_MIN_NONMODAL <- 50L        # people whose exposure differs from the modal value
 QC_MIN_DISTINCT <- 10L        # distinct measured values, but only where measurement is thin (see below)
-QC_MIN_NONMODAL_EVENTS <- 10L # deaths among those people
+QC_MIN_NONMODAL_EVENTS <- 10L # all-cause deaths among those people
+QC_MIN_EVENTS <- 50L          # deaths OF THE OUTCOME BEING MODELLED (see below)
 QC_MAX_ABS_LOG_HR <- 5        # |log HR| beyond this is not a dose-response, it is a degenerate fit
+QC_LARGE_ABS_LOG_HR <- 1.5    # HR above 4.5 or below 0.22 per SD, only credible on a large outcome
+QC_LARGE_EFFECT_EVENTS <- 500L
 QC_THIN_NONMODAL <- 500L      # below this, an extreme p-value is a measurement artefact
 QC_CATEGORICAL_NONMODAL <- 5000L  # above this (or the events below), few values means a real categorical variable
 QC_CATEGORICAL_EVENTS <- 1000L
@@ -61,8 +64,19 @@ QC_MIN_P <- 1e-30             # only applied where measurement is thin: see belo
 # deaths - seven times fewer. So the distinct-values rule applies unless a
 # variable is varied by a genuinely population-scale number of people.
 
+# n_nonmodal_events counts ALL-CAUSE deaths among the people whose exposure
+# varies, and it is computed once per exposure, so every cause-specific row for
+# an exposure carries the same number. A kidney-disease row with 15 kidney
+# deaths therefore passed the events check on the strength of 101 all-cause
+# deaths. That is how HR 0.338 at p = 3.5e-81 from 15 deaths (LBXVIPB, kidney)
+# survived. The outcome's own event count has to be checked as well, and
+# QC_MIN_EVENTS is a floor on it: these models carry eight to ten covariate
+# parameters, and the usual events-per-variable rule puts the minimum around
+# 50. Among cause-specific rows reported as nominally significant, 33 rest on
+# fewer than 20 deaths of that cause and 101 on fewer than 50.
+
 # NA when the row can be reported; otherwise why it cannot be.
-mortality_qc_reason <- function(var, log_hr = NA_real_, hr_lower = NA_real_, hr_upper = NA_real_, p_value = NA_real_) {
+mortality_qc_reason <- function(var, log_hr = NA_real_, hr_lower = NA_real_, hr_upper = NA_real_, p_value = NA_real_, n_events = NA_integer_, outcome = NA_character_) {
   n_nonmodal <- var$n_nonmodal %||% NA_integer_
   n_distinct <- var$n_distinct %||% NA_integer_
   n_nonmodal_events <- var$n_nonmodal_events %||% NA_integer_
@@ -78,8 +92,22 @@ mortality_qc_reason <- function(var, log_hr = NA_real_, hr_lower = NA_real_, hr_
   if (!is.na(n_nonmodal_events) && n_nonmodal_events < QC_MIN_NONMODAL_EVENTS) {
     return(sprintf("only %d deaths among people whose exposure varies", n_nonmodal_events))
   }
+  if (!is.na(n_events) && n_events < QC_MIN_EVENTS) {
+    return(sprintf("only %d %sdeaths in the models fitted", n_events,
+                   if (is.na(outcome)) "" else paste0(outcome, " ")))
+  }
   if (!is.na(log_hr) && abs(log_hr) > QC_MAX_ABS_LOG_HR) {
     return(sprintf("implausible fit: |log HR| = %.1f", abs(log_hr)))
+  }
+  # A one-SD change in a biomarker does not quadruple the hazard of death. The
+  # strongest well-measured association in the all-cause table is cotinine, at
+  # |log HR| 0.28; everything past 1.5 sits in the cause-specific table on a few
+  # dozen deaths (URXMTO, HR 0.025 on 56 cerebrovascular deaths). So an effect
+  # that large is reported only where the outcome is large enough to carry it.
+  if (!is.na(log_hr) && abs(log_hr) > QC_LARGE_ABS_LOG_HR &&
+      !is.na(n_events) && n_events < QC_LARGE_EFFECT_EVENTS) {
+    return(sprintf("implausible fit: hazard ratio %.3g on %d %sdeaths", exp(log_hr), n_events,
+                   if (is.na(outcome)) "" else paste0(outcome, " ")))
   }
   if (!is.na(hr_lower) && !is.na(hr_upper) && hr_lower > 0 && hr_upper / hr_lower > 1e4) {
     return("implausible fit: the confidence interval spans more than four orders of magnitude")
