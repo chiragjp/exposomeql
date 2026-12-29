@@ -2519,8 +2519,10 @@ disconnect_pewas_data(con)
         .describe("Minimum death events required (default: 20)"),
       sort_by: z.enum(["p_value", "hr", "abs_log_hr"]).optional().default("p_value")
         .describe("Sort order: 'p_value' (most significant first), 'hr' (highest risk), 'abs_log_hr' (largest effect)"),
+      include_flagged: z.boolean().optional().default(false)
+        .describe("Include rows the quality check flagged as unanswerable (near-constant exposures, degenerate fits). Default false; each returned row then carries a 'qc' reason."),
     },
-    async ({ exposure, cause, top_n, min_events, sort_by }) => {
+    async ({ exposure, cause, top_n, min_events, sort_by, include_flagged }) => {
       const lim = top_n ?? 20;
       const minEv = min_events ?? 20;
       const selectedCause = cause ?? "all";
@@ -2531,7 +2533,19 @@ disconnect_pewas_data(con)
       const tableName = isAllCause ? "nhanes.mortality_exwas" : "nhanes.mortality_exwas_causes";
 
       try {
+        // Rows the quality check flagged cannot be answered from the data: an
+        // exposure at its detection-limit fill value for all but a handful of
+        // people still gets a hazard ratio, and it is always spurious.
+        const hasQc = await (async () => {
+          try {
+            await ctx.db.query(`SELECT qc FROM ${tableName} LIMIT 1`);
+            return true;
+          } catch {
+            return false;
+          }
+        })();
         let whereClause = `p_value IS NOT NULL AND n_events >= ${minEv} AND error IS NULL`;
+        if (hasQc && !include_flagged) whereClause += " AND qc IS NULL";
         const params: unknown[] = [];
         let paramIdx = 1;
 
@@ -2552,9 +2566,10 @@ disconnect_pewas_data(con)
           }
         }
 
-        const cols = isAllCause
+        const cols = (isAllCause
           ? "exposure, log_hr, hr, hr_lower, hr_upper, p_value, n, n_events, n_cycles, cycles, median_followup_years, model"
-          : "exposure, cause, cause_label, log_hr, hr, hr_lower, hr_upper, p_value, n, n_events, n_cycles, cycles, median_followup_years";
+          : "exposure, cause, cause_label, log_hr, hr, hr_lower, hr_upper, p_value, n, n_events, n_cycles, cycles, median_followup_years")
+          + (hasQc ? ", n_distinct, n_nonmodal, n_nonmodal_events, qc" : "");
         const sql = `SELECT ${cols} FROM ${tableName} WHERE ${whereClause} ORDER BY ${sortCol} LIMIT ${lim}`;
         const rows = await ctx.db.query(sql, ...params);
 
@@ -2564,7 +2579,7 @@ disconnect_pewas_data(con)
         });
 
         // Count totals
-        const countSql = `SELECT COUNT(*)::INTEGER as total, SUM(CASE WHEN p_value < 0.05 THEN 1 ELSE 0 END)::INTEGER as nominal FROM ${tableName} WHERE p_value IS NOT NULL AND n_events >= ${minEv} AND error IS NULL${!isAllCause ? ` AND cause = '${selectedCause}'` : ""}`;
+        const countSql = `SELECT COUNT(*)::INTEGER as total, SUM(CASE WHEN p_value < 0.05 THEN 1 ELSE 0 END)::INTEGER as nominal${hasQc ? ", SUM(CASE WHEN qc IS NOT NULL THEN 1 ELSE 0 END)::INTEGER as flagged" : ""} FROM ${tableName} WHERE p_value IS NOT NULL AND n_events >= ${minEv} AND error IS NULL${hasQc && !include_flagged ? " AND qc IS NULL" : ""}${!isAllCause ? ` AND cause = '${selectedCause}'` : ""}`;
         const totalRows = (await ctx.db.query(countSql)) as Record<string, unknown>[];
         const totals = totalRows[0] ?? {};
         const totalN = (totals.total as number) || 1;
@@ -2595,6 +2610,11 @@ disconnect_pewas_data(con)
                 study_design: "Prospective mortality follow-up (NHANES → NDI linkage through Dec 2019). Stronger than cross-sectional but still observational.",
                 model: "Cox PH, survey-weighted, adjusted for age + sex + race/ethnicity + income + education + survey cycle. HR is per 1-SD change in log10(exposure).",
                 cause_specific_note: isAllCause ? null : "Cause-specific mortality has fewer events than all-cause, reducing statistical power. Extreme HRs (near 0 or >5) in small samples may reflect model instability.",
+                quality_check: !hasQc
+                  ? "This database predates the variability check: it may still contain hazard ratios for exposures that are at their detection-limit value for all but a handful of people, which are always spurious. Run: Rscript scripts/flag-mortality-exwas-qc.R"
+                  : include_flagged
+                    ? "Rows flagged by the quality check are INCLUDED in this result; read each row's 'qc' field before quoting it. A flagged row is not a finding."
+                    : "Exposures that barely vary (fewer than 50 people away from the modal value, or fewer than 10 distinct values, or fewer than 10 deaths among those who vary) and degenerate fits are excluded, because a Cox model returns a large hazard ratio for them whatever the truth.",
               },
               note: `Pre-computed ExWAS on ${causeLabels[selectedCause]?.toLowerCase() ?? "mortality"}. Methodology follows Patel, Rehkopf, Leppert et al. IJE 2013.`,
               reproducible_code: generateMortalitySearchCode({ exposure, cause, top_n }),
